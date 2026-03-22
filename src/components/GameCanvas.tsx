@@ -75,6 +75,7 @@ export function GameCanvas({
   const cascadeRef = useRef<CascadeParticle[]>([])
   const cascadeStartRef = useRef<number | null>(null)
   const [showVictoryOverlay, setShowVictoryOverlay] = useState(false)
+  const [showFreePlayWin, setShowFreePlayWin] = useState(false)
 
   // Pause state
   const pausedRef = useRef(false)
@@ -260,15 +261,16 @@ export function GameCanvas({
           setTimeout(() => setShowVictoryOverlay(true), CASCADE_SHOW_OVERLAY_MS)
         }
       }
-    } else if (!isDaily && s.gameStatus === GameStatus.WON && onGameWon) {
+    } else if (!isDaily && s.gameStatus === GameStatus.WON && !showFreePlayWin) {
       audio.playWin()
       startCascade(s)
       setTimeout(() => {
+        setShowFreePlayWin(true)
         setShowVictoryOverlay(true)
-        onGameWon()
+        if (onGameWon) onGameWon()
       }, CASCADE_SHOW_OVERLAY_MS)
     }
-  }, [isDaily, onGameWon, audio, startCascade])
+  }, [isDaily, onGameWon, audio, startCascade, showFreePlayWin])
 
   const refreshState = useCallback((playMoveSound = false, colFlipped?: number) => {
     const s = engineRef.current.getState()
@@ -506,7 +508,6 @@ export function GameCanvas({
             newColLen < prevColLen &&
             newState.tableau[colIndex][newColLen - 1].faceUp
           refreshState(true, didFlip ? colIndex : undefined)
-          audio.playFlip()
         }
       }, 300)
     }
@@ -568,6 +569,7 @@ export function GameCanvas({
     cascadeRef.current = []
     cascadeStartRef.current = null
     setShowVictoryOverlay(false)
+    setShowFreePlayWin(false)
     startDealAnimation(performance.now())
     refreshState()
   }, [drawMode, refreshState, startDealAnimation])
@@ -683,6 +685,25 @@ export function GameCanvas({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
       />
+      {!isDaily && showFreePlayWin && (
+        <div
+          className="victory-overlay"
+          role="dialog"
+          aria-label="Victory"
+        >
+          <div className="victory-box">
+            <h2 className="victory-heading">You Win!</h2>
+            <p className="victory-stats">Score: {score} | Moves: {moveCount}</p>
+            <button
+              className="hud-btn hud-btn--primary"
+              onClick={handleNewGame}
+              aria-label="Start a new game"
+            >
+              New Game
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
