@@ -47,9 +47,18 @@ function shuffle(deck: Card[], rng: () => number = Math.random): Card[] {
 
 export class GameEngine {
   private state: GameState
+  private paused = false
 
   constructor() {
     this.state = this.createEmptyState('DRAW_1')
+  }
+
+  togglePause(): void {
+    this.paused = !this.paused
+  }
+
+  isPaused(): boolean {
+    return this.paused
   }
 
   private createEmptyState(drawMode: DrawMode): GameState {

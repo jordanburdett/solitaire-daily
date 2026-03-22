@@ -1,7 +1,7 @@
 import type { Card, GameState } from './types'
 
-export const CARD_W = 70
-export const CARD_H = 100
+export let CARD_W = 70
+export let CARD_H = 100
 export const CANVAS_W = 800
 export const CANVAS_H = 620
 
@@ -35,25 +35,49 @@ function suitColor(suit: Card['suit']): string {
   return suit === 'H' || suit === 'D' ? RED_COLOR : BLACK_COLOR
 }
 
+// ── Responsive sizing ─────────────────────────────────────────────────────────
+
+/**
+ * Recalculate card dimensions based on canvas display width.
+ * Minimum CARD_W: 50px. Reference: 70px at 800px canvas.
+ */
+export function updateCardSize(canvasDisplayWidth: number): void {
+  const scale = canvasDisplayWidth / CANVAS_W
+  const rawW = Math.round(70 * scale)
+  CARD_W = Math.max(50, rawW)
+  CARD_H = Math.round(CARD_W * (100 / 70))
+}
+
 // ── Layout helpers ────────────────────────────────────────────────────────────
 
 const PADDING_X = 18
 const PADDING_Y = 16
-const COL_GAP = (CANVAS_W - PADDING_X * 2 - CARD_W * 7) / 6
-const COL_SPACING = CARD_W + COL_GAP
+
+function getColGap(): number {
+  return (CANVAS_W - PADDING_X * 2 - CARD_W * 7) / 6
+}
+
+function getColSpacing(): number {
+  return CARD_W + getColGap()
+}
 
 function colX(col: number): number {
-  return PADDING_X + col * COL_SPACING
+  return PADDING_X + col * getColSpacing()
 }
 
 const TABLEAU_Y = PADDING_Y + CARD_H + 20
-const FACE_DOWN_OFFSET = 18
+const BASE_FACE_DOWN_OFFSET = 18
 const FACE_UP_OFFSET = 28
+
+function getFaceDownOffset(): number {
+  return Math.min(BASE_FACE_DOWN_OFFSET, Math.round(CARD_H * 0.18))
+}
 
 function tableauCardY(colCards: Card[], cardIdx: number): number {
   let y = TABLEAU_Y
+  const fdOffset = getFaceDownOffset()
   for (let i = 0; i < cardIdx; i++) {
-    y += colCards[i].faceUp ? FACE_UP_OFFSET : FACE_DOWN_OFFSET
+    y += colCards[i].faceUp ? FACE_UP_OFFSET : fdOffset
   }
   return y
 }
@@ -230,6 +254,38 @@ function drawCard(
   }
 }
 
+// ── Draw card with flip animation scaleX transform ────────────────────────────
+
+function drawCardFlipping(
+  ctx: CanvasRenderingContext2D,
+  card: Card,
+  x: number,
+  y: number,
+  progress: number, // 0..1 overall flip progress
+) {
+  // First half: face-down shrinks to 0; second half: face-up grows from 0
+  const cx = x + CARD_W / 2
+  let scaleX: number
+  let showFace: boolean
+
+  if (progress < 0.5) {
+    scaleX = 1 - progress * 2
+    showFace = false
+  } else {
+    scaleX = (progress - 0.5) * 2
+    showFace = true
+  }
+
+  ctx.save()
+  ctx.transform(scaleX, 0, 0, 1, cx * (1 - scaleX), 0)
+  if (showFace) {
+    drawCardFace(ctx, card, x, y)
+  } else {
+    drawCardBack(ctx, x, y)
+  }
+  ctx.restore()
+}
+
 // ── Empty slot placeholders ───────────────────────────────────────────────────
 
 function drawEmptyFoundation(
@@ -273,7 +329,42 @@ export interface DragState {
   offsetY: number
 }
 
+// ── Cascade particle ──────────────────────────────────────────────────────────
+
+export interface CascadeParticle {
+  x: number
+  y: number
+  vx: number
+  vy: number
+  card: Card
+  bounced: boolean
+}
+
+// ── Flip animation state ──────────────────────────────────────────────────────
+
+export interface FlipAnimation {
+  colIndex: number
+  startTime: number
+}
+
+// ── Deal animation counter (exported for tests) ───────────────────────────────
+
+export interface DealState {
+  progress: number    // 0..28 cards dealt so far
+  lastCardTime: number // timestamp of last card deal
+}
+
 // ── Main render function ──────────────────────────────────────────────────────
+
+export interface RenderOptions {
+  drag: DragState | null
+  time: number
+  dropTargetKey: string | null
+  dealState?: DealState | null
+  flipAnim?: FlipAnimation | null
+  cascadeParticles?: CascadeParticle[] | null
+  paused?: boolean
+}
 
 export function render(
   ctx: CanvasRenderingContext2D,
@@ -281,7 +372,18 @@ export function render(
   drag: DragState | null,
   time: number,
   dropTargetKey: string | null,
+  options?: Partial<RenderOptions>,
 ) {
+  const opts: RenderOptions = {
+    drag,
+    time,
+    dropTargetKey,
+    dealState: options?.dealState ?? null,
+    flipAnim: options?.flipAnim ?? null,
+    cascadeParticles: options?.cascadeParticles ?? null,
+    paused: options?.paused ?? false,
+  }
+
   const w = CANVAS_W
   const h = CANVAS_H
 
@@ -299,6 +401,27 @@ export function render(
   }
 
   const layout = getLayout()
+
+  // Figure out how many cards to render in deal animation
+  const dealProgress = opts.dealState?.progress ?? 28
+
+  // Build a mapping of which (col, cardIdx) pairs are "dealt" so far
+  // Deal order: col0-card0, col1-card0, col1-card1, col2-card0 ... etc
+  // Sequence: for row 0..6, for col=row..6: that's the deal order
+  // Actually Klondike deals: col0 card0, col1 card0, col1 card1, col2 card0, col2 card1, col2 card2, etc.
+  // i.e. for col 0: 1 card; col 1: 2 cards; ... col 6: 7 cards (total 28)
+  // Deal order: (0,0), (1,0), (1,1), (2,0),(2,1),(2,2), ... (6,0)...(6,6)
+  const dealtSet = new Set<string>()
+  if (dealProgress < 28) {
+    let count = 0
+    outer: for (let col = 0; col < 7; col++) {
+      for (let row = 0; row <= col; row++) {
+        if (count >= dealProgress) break outer
+        dealtSet.add(`${col}-${row}`)
+        count++
+      }
+    }
+  }
 
   // ── Foundations ────────────────────────────────────────────────────────────
   const foundationSuits: Card['suit'][] = ['S', 'H', 'D', 'C']
@@ -381,13 +504,28 @@ export function render(
       const card = colCards[ci]
       const cy = tableauCardY(colCards, ci)
 
+      // Skip cards not yet dealt during deal animation
+      if (dealProgress < 28 && !dealtSet.has(`${col}-${ci}`)) continue
+
       // Skip dragged cards
       if (drag) {
         const dragging = isDraggingCard(drag, state, col, ci)
         if (dragging) continue
       }
 
-      drawCard(ctx, card, cx, cy)
+      // Check flip animation for this card
+      const isFlipping =
+        opts.flipAnim &&
+        opts.flipAnim.colIndex === col &&
+        ci === colCards.length - 1
+
+      if (isFlipping && opts.flipAnim) {
+        const elapsed = time - opts.flipAnim.startTime
+        const progress = Math.min(1, elapsed / 200)
+        drawCardFlipping(ctx, card, cx, cy, progress)
+      } else {
+        drawCard(ctx, card, cx, cy)
+      }
     }
 
     if (isTarget) {
@@ -407,6 +545,27 @@ export function render(
         true,
       )
     }
+  }
+
+  // ── Win cascade overlay ───────────────────────────────────────────────────
+  if (opts.cascadeParticles && opts.cascadeParticles.length > 0) {
+    for (const p of opts.cascadeParticles) {
+      ctx.save()
+      ctx.globalAlpha = 0.9
+      drawCard(ctx, p.card, p.x, p.y)
+      ctx.restore()
+    }
+  }
+
+  // ── Paused overlay ────────────────────────────────────────────────────────
+  if (opts.paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = '#FFFFFF'
+    ctx.font = '24px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('PAUSED', w / 2, h / 2)
   }
 }
 
