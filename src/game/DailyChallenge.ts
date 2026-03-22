@@ -15,8 +15,8 @@ export function getDailyStorageKey(): string {
 }
 
 export function getChallengeNumber(): number {
-  // Day 1 = 2026-03-22
-  const epoch = new Date('2026-03-22').getTime()
+  // Day 1 = 2026-03-22 (local midnight, month is 0-indexed)
+  const epoch = new Date(2026, 2, 22).getTime()
   const now = new Date()
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   return Math.floor((today - epoch) / 86400000) + 1
@@ -53,7 +53,14 @@ export function loadDailyResult(): DailyResult | null {
   try {
     const raw = localStorage.getItem(getDailyStorageKey())
     if (!raw) return null
-    return JSON.parse(raw) as DailyResult
+    const parsed = JSON.parse(raw) as DailyResult
+    if (
+      !parsed ||
+      typeof parsed.emojiCard !== 'string' ||
+      typeof parsed.moves !== 'number' ||
+      typeof parsed.played !== 'boolean'
+    ) return null
+    return parsed
   } catch {
     return null
   }

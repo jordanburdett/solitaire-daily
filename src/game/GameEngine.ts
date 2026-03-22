@@ -104,6 +104,7 @@ export class GameEngine {
         .reverse()
         .map(c => ({ ...c, faceUp: false }))
       this.state.waste = []
+      this.checkStuck()
       return true
     }
 
@@ -191,6 +192,9 @@ export class GameEngine {
     }
 
     this.checkWin()
+    if (this.state.gameStatus === GameStatus.PLAYING) {
+      this.checkStuck()
+    }
     return true
   }
 
@@ -240,11 +244,40 @@ export class GameEngine {
     // Deduct from the post-move score, not the pre-move (restored) score
     restored.score = Math.max(0, currentScore - 5)
     this.state = restored
+    if (this.state.gameStatus === GameStatus.PLAYING) {
+      this.checkStuck()
+    }
     return true
   }
 
   getState(): GameState {
     return deepClone(this.state)
+  }
+
+  /**
+   * Returns true if there is at least one legal move available in the current
+   * game state. A player is stuck only when ALL of the following are true:
+   *   - stock is empty (no more draws)
+   *   - waste is empty (no recycling possible, nothing to play from waste)
+   *   - no face-up tableau card has any valid move to another tableau column or foundation
+   */
+  hasLegalMoves(): boolean {
+    // Stock non-empty: drawing is always a legal move
+    if (this.state.stock.length > 0) return true
+    // Waste non-empty: recycling back to stock is a legal move
+    if (this.state.waste.length > 0) return true
+
+    // Stock and waste are both empty — check whether any face-up tableau card
+    // has a valid destination
+    for (let col = 0; col < this.state.tableau.length; col++) {
+      const column = this.state.tableau[col]
+      for (let cardIdx = 0; cardIdx < column.length; cardIdx++) {
+        if (!column[cardIdx].faceUp) continue
+        if (this.canMoveCardToAnyTarget(MoveSourceType.TABLEAU, col, cardIdx)) return true
+      }
+    }
+
+    return false
   }
 
   /** Force-set state for testing */
@@ -306,5 +339,40 @@ export class GameEngine {
     if (allFull) {
       this.state.gameStatus = GameStatus.WON
     }
+  }
+
+  private checkStuck(): void {
+    if (this.state.gameStatus !== GameStatus.PLAYING) return
+    if (!this.hasLegalMoves()) {
+      this.state.gameStatus = GameStatus.STUCK
+    }
+  }
+
+  /**
+   * Tests whether the card at the given source location has any valid
+   * destination in the current tableau columns or foundations.
+   */
+  private canMoveCardToAnyTarget(
+    sourceType: MoveSourceType,
+    sourceIndex: number,
+    cardIndex?: number,
+  ): boolean {
+    const from: MoveSource =
+      sourceType === MoveSourceType.WASTE
+        ? { type: MoveSourceType.WASTE, index: 0 }
+        : { type: MoveSourceType.TABLEAU, index: sourceIndex, cardIndex }
+
+    // Check foundations
+    for (let fi = 0; fi < this.state.foundations.length; fi++) {
+      if (this.canMove(from, { type: MoveTargetType.FOUNDATION, index: fi })) return true
+    }
+
+    // Check tableau columns (skip source column for tableau moves)
+    for (let ti = 0; ti < this.state.tableau.length; ti++) {
+      if (sourceType === MoveSourceType.TABLEAU && ti === sourceIndex) continue
+      if (this.canMove(from, { type: MoveTargetType.TABLEAU, index: ti })) return true
+    }
+
+    return false
   }
 }
