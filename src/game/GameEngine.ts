@@ -36,10 +36,10 @@ function buildDeck(): Card[] {
   return deck
 }
 
-function shuffle(deck: Card[]): Card[] {
+function shuffle(deck: Card[], rng: () => number = Math.random): Card[] {
   const d = [...deck]
   for (let i = d.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
+    const j = Math.floor(rng() * (i + 1))
     ;[d[i], d[j]] = [d[j], d[i]]
   }
   return d
@@ -66,8 +66,8 @@ export class GameEngine {
     }
   }
 
-  newGame(drawMode: DrawMode): void {
-    const deck = shuffle(buildDeck())
+  newGame(drawMode: DrawMode, rng?: () => number): void {
+    const deck = shuffle(buildDeck(), rng)
     const tableau: Card[][] = [[], [], [], [], [], [], []]
     let deckIndex = 0
 
@@ -232,11 +232,13 @@ export class GameEngine {
 
   undo(): boolean {
     if (this.state.history.length === 0) return false
+    const currentScore = this.state.score  // post-move score
     const prev = this.state.history.pop()!
     const restored: GameState = JSON.parse(prev) as GameState
     // Preserve history stack (we already popped the last entry)
     restored.history = this.state.history
-    restored.score = Math.max(0, restored.score - 5)
+    // Deduct from the post-move score, not the pre-move (restored) score
+    restored.score = Math.max(0, currentScore - 5)
     this.state = restored
     return true
   }
