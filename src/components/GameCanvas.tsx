@@ -511,7 +511,7 @@ export function GameCanvas({
         }
       }, 300)
     }
-  }, [toCanvasCoords, startDrag, refreshState, audio])
+  }, [toCanvasCoords, startDrag, refreshState])
 
   const handleTouchMove = useCallback((e: React.TouchEvent<HTMLCanvasElement>) => {
     if (!dragRef.current) return
