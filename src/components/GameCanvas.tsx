@@ -15,13 +15,32 @@ import {
   CANVAS_H,
 } from '../game/renderer'
 import type { DragState, HitResult } from '../game/renderer'
+import { mulberry32 } from '../utils/prng'
+import {
+  buildEmojiCard,
+  saveDailyResult,
+  getChallengeNumber,
+} from '../game/DailyChallenge'
+import type { DailyResult } from '../game/DailyChallenge'
+import { ResultCard } from './ResultCard'
 
 interface GameCanvasProps {
   drawMode: DrawMode
   onGameWon?: () => void
+  mode?: 'free-play' | 'daily'
+  dailySeed?: number
+  existingDailyResult?: DailyResult | null
+  onPlayFree?: () => void
 }
 
-export function GameCanvas({ drawMode, onGameWon }: GameCanvasProps) {
+export function GameCanvas({
+  drawMode,
+  onGameWon,
+  mode = 'free-play',
+  dailySeed,
+  existingDailyResult,
+  onPlayFree,
+}: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<GameEngine>(new GameEngine())
   const stateRef = useRef<GameState | null>(null)
@@ -29,23 +48,30 @@ export function GameCanvas({ drawMode, onGameWon }: GameCanvasProps) {
   const dragSourceRef = useRef<HitResult | null>(null)
   const dropTargetRef = useRef<string | null>(null)
   const rafRef = useRef<number>(0)
+  // Track whether daily result has been recorded to avoid double-saving
+  const dailyRecordedRef = useRef(false)
   const [gameState, setGameState] = useState<GameState | null>(null)
+  const [dailyResult, setDailyResult] = useState<DailyResult | null>(
+    existingDailyResult ?? null,
+  )
+
+  const isDaily = mode === 'daily'
 
   // Start new game on mount / draw mode change
   useEffect(() => {
     const engine = engineRef.current
-    engine.newGame(drawMode)
+    if (isDaily && dailySeed !== undefined) {
+      const rng = mulberry32(dailySeed)
+      engine.newGame(DrawMode.DRAW_1, rng)
+    } else {
+      engine.newGame(drawMode)
+    }
     const s = engine.getState()
     stateRef.current = s
     setGameState(s)
-  }, [drawMode])
-
-  // Notify parent on win
-  useEffect(() => {
-    if (gameState?.gameStatus === GameStatus.WON && onGameWon) {
-      onGameWon()
-    }
-  }, [gameState?.gameStatus, onGameWon])
+    dailyRecordedRef.current = existingDailyResult != null
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawMode, isDaily, dailySeed])
 
   // Render loop
   useEffect(() => {
@@ -71,11 +97,35 @@ export function GameCanvas({ drawMode, onGameWon }: GameCanvasProps) {
     }
   }, [])
 
+  const checkGameOutcome = useCallback((s: GameState) => {
+    if (isDaily && !dailyRecordedRef.current) {
+      const won = s.gameStatus === GameStatus.WON
+      const stuck = s.gameStatus === GameStatus.STUCK
+      if (won || stuck) {
+        dailyRecordedRef.current = true
+        const emojiCard = buildEmojiCard(s.tableau)
+        const challengeNumber = getChallengeNumber()
+        const result: DailyResult = {
+          played: true,
+          won,
+          moves: s.moveCount,
+          emojiCard,
+          challengeNumber,
+        }
+        saveDailyResult(result)
+        setDailyResult(result)
+      }
+    } else if (!isDaily && s.gameStatus === GameStatus.WON && onGameWon) {
+      onGameWon()
+    }
+  }, [isDaily, onGameWon])
+
   const refreshState = useCallback(() => {
     const s = engineRef.current.getState()
     stateRef.current = s
     setGameState(s)
-  }, [])
+    checkGameOutcome(s)
+  }, [checkGameOutcome])
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current
@@ -240,13 +290,29 @@ export function GameCanvas({ drawMode, onGameWon }: GameCanvasProps) {
   const status = gameState?.gameStatus ?? GameStatus.IDLE
   const historyLen = gameState?.history.length ?? 0
 
+  // Show result card overlay when daily game is done
+  if (isDaily && dailyResult) {
+    return (
+      <div className="game-wrapper">
+        <ResultCard
+          result={dailyResult}
+          onPlayFree={onPlayFree ?? (() => {})}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="game-wrapper">
       <div className="hud" role="toolbar" aria-label="Game controls">
         <span className="hud-stat">Score: <strong>{score}</strong></span>
         <span className="hud-stat">Moves: <strong>{moveCount}</strong></span>
-        <span className="hud-badge">{drawMode === DrawMode.DRAW_1 ? 'Draw 1' : 'Draw 3'}</span>
-        {status === GameStatus.WON && (
+        {isDaily ? (
+          <span className="hud-badge">Daily</span>
+        ) : (
+          <span className="hud-badge">{drawMode === DrawMode.DRAW_1 ? 'Draw 1' : 'Draw 3'}</span>
+        )}
+        {status === GameStatus.WON && !isDaily && (
           <span className="hud-win">You Win!</span>
         )}
         <button
@@ -257,13 +323,15 @@ export function GameCanvas({ drawMode, onGameWon }: GameCanvasProps) {
         >
           Undo
         </button>
-        <button
-          className="hud-btn hud-btn--primary"
-          onClick={handleNewGame}
-          aria-label="Start a new game"
-        >
-          New Game
-        </button>
+        {!isDaily && (
+          <button
+            className="hud-btn hud-btn--primary"
+            onClick={handleNewGame}
+            aria-label="Start a new game"
+          >
+            New Game
+          </button>
+        )}
       </div>
       <canvas
         ref={canvasRef}
